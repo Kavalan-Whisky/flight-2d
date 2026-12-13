@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>2D 飛行模擬 — 起飛與降落挑戰</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Noto Sans TC",sans-serif;background:#0b1626;color:#e8f1fb}
+header{padding:12px 16px 4px}h1{margin:0;font-size:clamp(20px,4vw,30px)} .sub{color:#9db8d2;margin:4px 0 8px}
+main{max-width:1080px;margin:0 auto;padding:0 12px 20px}
+canvas{width:100%;height:auto;display:block;background:linear-gradient(#7ec8f7,#dff3ff 65%,#bfe3c8);border:2px solid #2b4a6b;border-radius:12px;touch-action:none}
+.hud{display:grid;grid-template-columns:repeat(auto-fit,minmax(118px,1fr));gap:8px;margin:10px 0}
+.card{background:#13273f;border:1px solid #2b4a6b;border-radius:10px;padding:8px 10px}.card b{display:block;font-size:20px}.card span{color:#9db8d2;font-size:12px}
+.warn{color:#ffb020!important}.bad{color:#ff5d5d!important}.good{color:#4ade80!important}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:8px 0}
+button,select,input[type=range]{font:inherit;border-radius:9px;border:1px solid #3a648f;background:#1b3a5c;color:#fff;padding:9px 13px;cursor:pointer}
+button:active,button.on{background:#2f6db3}button.primary{background:#16794c;border-color:#22a06b}
+.pad{display:grid;grid-template-columns:repeat(auto-fit,minmax(104px,1fr));gap:8px;margin:10px 0}
+.pad button{padding:15px 6px;font-size:16px;user-select:none;-webkit-user-select:none;touch-action:none}
+.msg{min-height:28px;font-size:18px;font-weight:700;margin:6px 0}
+section{background:#102238;border:1px solid #24425f;border-radius:12px;padding:12px 16px;margin:12px 0;line-height:1.65}
+footer{color:#8aa5bf;font-size:13px;line-height:1.6;padding:14px 4px;border-top:1px solid #24425f}
+kbd{background:#243d59;border-radius:4px;padding:1px 6px}
+</style>
+</head>
+<body>
+<header><h1>✈️ 2D 飛行模擬</h1><p class="sub">升力・阻力・推力・重力真實積分 —— 從 A 跑道起飛，降落在 3.5 公里外的 B 跑道。</p></header>
+<main>
+<canvas id="cv" width="1000" height="520" aria-label="飛行模擬畫面"></canvas>
+<div class="msg" id="msg">油門全開加速，空速約 32 m/s 時輕拉機頭起飛！</div>
+<div class="hud">
+ <div class="card"><span>空速 IAS</span><b id="hSpeed">0 kt</b></div>
+ <div class="card"><span>高度 ALT</span><b id="hAlt">0 m</b></div>
+ <div class="card"><span>垂直速度 VSI</span><b id="hVsi">0 m/s</b></div>
+ <div class="card"><span>俯仰 / 攻角</span><b id="hPitch">0° / 0°</b></div>
+ <div class="card"><span>油門</span><b id="hThr">0%</b></div>
+ <div class="card"><span>距 B 跑道</span><b id="hDist">3500 m</b></div>
+ <div class="card"><span>狀態</span><b id="hPhase">地面</b></div>
+ <div class="card"><span>分數</span><b id="hScore">0</b></div>
+</div>
+<div class="bar">
+ <button class="primary" id="btnRestart">↻ 重新開始</button>
+ <button id="btnPause">⏸ 暫停</button>
+ <label>風 <select id="selWind">
+   <option value="8">逆風 8 m/s</option><option value="4">逆風 4 m/s</option>
+   <option value="0" selected>無風</option><option value="-4">順風 4 m/s</option><option value="-8">順風 8 m/s</option>
+ </select></label>
+ <label>油門 <input type="range" id="rngThr" min="0" max="100" value="0"></label>
+</div>
+<div class="pad">
+ <button data-k="thrUp">油門 ＋</button><button data-k="thrDown">油門 －</button>
+ <button data-k="pitchUp">⬆ 抬頭</button><button data-k="pitchDown">⬇ 低頭</button>
+ <button data-k="brake">🛑 煞車</button>
+</div>
+<section>
+<h2>玩法與物理模型</h2>
+<p><b>目標：</b>由 A 跑道（0–900 m）起飛，飛越丘陵，在 B 跑道（3500–4400 m）輕柔觸地並停下。觸地品質依下降率、空速、俯仰與觸地位置計分（滿分 1000）。撞地、重落地（下降率 &gt; 6 m/s）、俯仰過大或在非跑道地形高速觸地即墜毀。</p>
+<p><b>操作：</b><kbd>W</kbd>/<kbd>↑</kbd> 抬頭、<kbd>S</kbd>/<kbd>↓</kbd> 低頭、<kbd>Shift</kbd> 或 <kbd>+</kbd> 加油門、<kbd>Ctrl</kbd> 或 <kbd>-</kbd> 減油門、<kbd>B</kbd> 煞車、<kbd>R</kbd> 重開。手機可用上方按鈕與油門滑桿。</p>
+<p><b>物理：</b>質量 1000 kg、翼面積 16 m²、空氣密度 1.225 kg/m³。升力 L=½ρv²S·C<sub>L</sub>、阻力 D=½ρv²S·C<sub>D</sub>，C<sub>L</sub>=0.25+4.5α（α 為攻角），α 超過失速角 15° 後 C<sub>L</sub> 驟降、阻力大增（失速）；C<sub>D</sub>=0.03+0.045C<sub>L</sub>²＋失速附加阻力。推力沿機身軸（最大 7000 N），重力 9.81 m/s²，四力以 120 Hz 子步積分。逆風提高空速、有利起降；順風相反。失速速度約 26 m/s。</p>
+<p><b>降落訣竅：</b>進場空速 32–38 m/s、下降率 −1 至 −2.5 m/s、觸地前收油門並微微抬頭拉平（flare）。</p>
+</section>
+<footer>免責聲明：本網站為非營利教育／娛樂用途之簡化模擬，物理模型經大幅簡化，不構成任何飛行訓練、操作建議或安全依據；真實飛行請遵循合格教官與主管機關規範。本站不蒐集個人資料。</footer>
+</main>
+<script>
+(function(){
+'use strict';
+var G=9.81,RHO=1.225,MASS=1000,WING=16,MAX_THRUST=7000,STALL_ALPHA=15*Math.PI/180;
+var RUNWAY_A=[0,900],RUNWAY_B=[3500,4400];
+function clamp(v,a,b){return v<a?a:(v>b?b:v);}
+function liftCoeff(alpha){
+  var a=clamp(alpha,-0.6,0.7);
+  if(a<=STALL_ALPHA&&a>=-STALL_ALPHA)return 0.25+4.5*a;
+  if(a>STALL_ALPHA){var clMax=0.25+4.5*STALL_ALPHA;return Math.max(0.15,clMax-3.2*(a-STALL_ALPHA));}
+  var clMin=0.25-4.5*STALL_ALPHA;return Math.min(-0.1,clMin+3.2*(-a-STALL_ALPHA));
+}
+function dragCoeff(cl,alpha){
+  var cd=0.03+0.045*cl*cl;
+  var excess=Math.abs(alpha)-STALL_ALPHA;
+  if(excess>0)cd+=1.8*excess*excess+0.25*excess;
+  return cd;
+}
+function terrainHeight(x){
+  if(x>=RUNWAY_A[0]-200&&x<=RUNWAY_A[1]+100)return 0;
+  if(x>=RUNWAY_B[0]-100&&x<=RUNWAY_B[1]+300)return 0;
+  if(x<RUNWAY_A[0]-200)return 0;
+  if(x>RUNWAY_B[1]+300)return 40+30*Math.sin(x/500);
+  var t=(x-(RUNWAY_A[1]+100))/((RUNWAY_B[0]-100)-(RUNWAY_A[1]+100));
+  var env=Math.sin(clamp(t,0,1)*Math.PI);
+  return env*(55+45*Math.sin(x/430)+25*Math.sin(x/173+1.7));
+}
+function onRunway(x,r){return x>=r[0]&&x<=r[1];}
+var state;
+function reset(opts){
+  opts=opts||{};
+  state={x:80,y:1,vx:0,vy:0,pitch:0,throttle:0,windX:(opts.windX!=null?opts.windX:0),
+    onGround:true,airborne:false,phase:'ground',score:0,time:0,aoa:0,airspeed:0,
+    lift:0,drag:0,thrust:0,stalled:false,touchdown:null,message:'油門全開加速，空速約 32 m/s 時輕拉機頭起飛！',maxAlt:0};
+  return state;
+}
+reset();
+function computeForces(s){
+  var vax=s.vx+s.windX,vay=s.vy; // windX>0 = headwind: adds to airspeed
+  var speed=Math.hypot(vax,vay);
+  var gamma=speed>0.5?Math.atan2(vay,vax):0;
+  var aoa=speed>0.5?s.pitch-gamma:s.pitch;
+  var cl=liftCoeff(aoa),cd=dragCoeff(cl,aoa);
+  var q=0.5*RHO*speed*speed*WING;
+  var lift=q*cl,drag=q*cd,thrust=s.throttle*MAX_THRUST;
+  var ux=speed>0.5?vax/speed:1,uy=speed>0.5?vay/speed:0;
+  // lift perpendicular to airflow (rotate velocity dir +90°), drag opposite airflow
+  var fx=lift*(-uy)-drag*ux+thrust*Math.cos(s.pitch);
+  var fy=lift*(ux)-drag*uy+thrust*Math.sin(s.pitch)-MASS*G;
+  return {fx:fx,fy:fy,lift:lift,drag:drag,thrust:thrust,cl:cl,cd:cd,aoa:aoa,airspeed:speed,
+    stalled:Math.abs(aoa)>STALL_ALPHA&&speed>5,weight:MASS*G};
+}
+function landingScore(t){
+  // t: {vy, airspeed, pitch, x}
+  var score=1000;
+  score-=Math.max(0,(-t.vy-1.0))*130;                 // sink rate
+  score-=Math.max(0,Math.abs(t.airspeed-34)-4)*16;    // speed deviation
+  score-=Math.max(0,Math.abs(t.pitch*180/Math.PI-4)-6)*14; // pitch
+  var ideal=(RUNWAY_B[0]+RUNWAY_B[1])/2;
+  score-=Math.min(250,Math.abs(t.x-ideal)*0.35);      // touchdown point
+  return Math.max(0,Math.round(score));
+}
+function crashReason(t,onB,onA){
+  if(t.vy<-6)return '重落地：下降率 '+(-t.vy).toFixed(1)+' m/s，起落架折斷！';
+  if(Math.abs(t.pitch)>0.6)return '觸地俯仰角過大，機身撞地！';
+  if(t.airspeed>72)return '觸地速度過快，衝出跑道墜毀！';
+  if(!onA&&!onB&&(t.vy<-3||t.airspeed>45))return '在非跑道地形高速觸地，墜毀！';
+  return null;
+}
+function step(dt,input){
+  input=input||{};
+  if(state.phase==='crashed'||state.phase==='won')return state;
+  var sub=Math.max(1,Math.ceil(dt/(1/120))),h=dt/sub;
+  for(var i=0;i<sub;i++){
+    if(state.phase==='crashed'||state.phase==='won')break;
+    state.time+=h;
+    if(input.throttle!=null)state.throttle=clamp(input.throttle,0,1);
+    if(input.throttleInput)state.throttle=clamp(state.throttle+input.throttleInput*h*0.7,0,1);
+    // pitch control: effectiveness grows with airspeed; on ground need speed to rotate
+    var f0=computeForces(state);
+    var eff=clamp(f0.airspeed/28,0,1);
+    if(input.pitchInput)state.pitch=clamp(state.pitch+input.pitchInput*h*0.55*Math.max(eff,state.onGround?0:0.25),-0.65,0.65);
+    if(state.onGround&&f0.airspeed<18)state.pitch*=Math.max(0,1-h*3); // nose settles
+    var f=computeForces(state);
+    state.aoa=f.aoa;state.airspeed=f.airspeed;state.lift=f.lift;state.drag=f.drag;state.thrust=f.thrust;state.stalled=f.stalled;
+    var wasAirborne=!state.onGround;
+    var prevVy=state.vy;
+    state.vx+=f.fx/MASS*h;state.vy+=f.fy/MASS*h;
+    if(state.onGround){
+      // rolling friction + brake
+      var fr=(input.brake?4.5:0.35)*h;
+      if(Math.abs(state.vx)<=fr&&state.throttle<0.05)state.vx=0;else state.vx-=Math.sign(state.vx)*fr;
+      if(f.lift>=MASS*G*0.98&&state.pitch>0.03){state.onGround=false;state.airborne=true;state.phase='flying';state.message='起飛！爬升至安全高度，前往 B 跑道（3500 m）。';}
+      else{state.vy=0;}
+    }
+    state.x+=state.vx*h;state.y+=state.vy*h;
+    if(state.y>state.maxAlt)state.maxAlt=state.y;
+    var groundY=terrainHeight(state.x)+1;
+    if(state.y<=groundY){
+      if(wasAirborne){
+        var t={vy:prevVy,airspeed:f.airspeed,pitch:state.pitch,x:state.x};
+        var onA=onRunway(state.x,RUNWAY_A),onB=onRunway(state.x,RUNWAY_B);
+        var reason=crashReason(t,onB,onA);
+        state.y=groundY;
+        if(reason){state.phase='crashed';state.score=0;state.message='💥 '+reason;state.vx=0;state.vy=0;break;}
+        state.onGround=true;state.vy=0;state.touchdown=t;
+        if(onB){state.phase='landed';state.score=landingScore(t);
+          state.message='觸地！下降率 '+(-t.vy).toFixed(1)+' m/s，煞車停下完成降落。';}
+        else if(onA){state.phase='ground';state.message='降落在 A 跑道——目標是 B 跑道，再試一次！';}
+        else{state.phase='ground';state.message='迫降在野地，飛機完好但未達 B 跑道。可嘗試再起飛。';}
+      }else{
+        state.y=groundY;if(state.vy<0)state.vy=0;
+      }
+    }
+    if(state.phase==='landed'&&Math.abs(state.vx)<2){
+      state.phase='won';
+      var grade=state.score>=850?'🏆 教科書級降落！':state.score>=650?'👍 漂亮的降落！':state.score>=400?'🙂 安全降落。':'😅 驚險但活著降落了。';
+      state.message=grade+' 得分 '+state.score+' / 1000';
+    }
+    if(state.x>9000||state.x<-600){state.phase='crashed';state.message='💥 飛出任務空域，任務失敗。';}
+  }
+  return state;
+}
+// ---- UI ----
+var cv=document.getElementById('cv'),ctx=null;
+try{ctx=cv.getContext('2d');}catch(e){ctx=null;}
+var keys={},virt={},paused=false,running=true;
+var $=function(id){return document.getElementById(id);};
+function currentInput(){
+  var p=0,t=0;
+  if(keys['arrowup']||keys['w']||virt.pitchUp)p+=1;
+  if(keys['arrowdown']||keys['s']||virt.pitchDown)p-=1;
+  if(keys['shift']||keys['+']||keys['=']||virt.thrUp)t+=1;
+  if(keys['control']||keys['-']||virt.thrDown)t-=1;
+  return {pitchInput:p,throttleInput:t,brake:!!(keys['b']||virt.brake)};
+}
+function draw(){
+  if(!ctx)return;
+  var W=cv.width,H=cv.height;
+  var camX=state.x-260,camY=Math.max(0,state.y-190);
+  function sx(x){return (x-camX)/900*W;}
+  function sy(y){return H-40-(y-camY)/420*(H-70);}
+  ctx.clearRect(0,0,W,H);
+  // terrain
+  ctx.beginPath();ctx.moveTo(0,H);
+  for(var px=0;px<=W;px+=8){var wx=camX+px/W*900;ctx.lineTo(px,sy(terrainHeight(wx)));}
+  ctx.lineTo(W,H);ctx.closePath();ctx.fillStyle='#5d9c59';ctx.fill();
+  // runways
+  [[RUNWAY_A,'A 跑道'],[RUNWAY_B,'B 跑道 🎯']].forEach(function(r){
+    var x1=sx(r[0][0]),x2=sx(r[0][1]),y=sy(0);
+    if(x2<0||x1>W)return;
+    ctx.fillStyle='#333';ctx.fillRect(x1,y-4,x2-x1,7);
+    ctx.fillStyle='#fff';for(var d=x1+8;d<x2-8;d+=34)ctx.fillRect(d,y-1,18,2);
+    ctx.font='bold 15px sans-serif';ctx.fillStyle='#123';ctx.fillText(r[1],Math.max(6,x1),y-12);
+  });
+  // distance markers
+  ctx.font='12px sans-serif';ctx.fillStyle='rgba(20,50,80,.65)';
+  for(var m=Math.floor(camX/500)*500;m<camX+950;m+=500){if(m<0)continue;ctx.fillText(m+' m',sx(m),22);}
+  // plane
+  var px2=sx(state.x),py2=sy(state.y);
+  ctx.save();ctx.translate(px2,py2);ctx.rotate(-state.pitch);
+  ctx.fillStyle=state.phase==='crashed'?'#888':'#e33';
+  ctx.beginPath();ctx.moveTo(26,0);ctx.lineTo(-20,-5);ctx.lineTo(-26,-13);ctx.lineTo(-30,-13);ctx.lineTo(-26,0);ctx.lineTo(-30,10);ctx.lineTo(-22,10);ctx.lineTo(-14,5);ctx.lineTo(10,6);ctx.closePath();ctx.fill();
+  ctx.fillStyle='#9fd8ff';ctx.beginPath();ctx.ellipse(6,-4,9,4,0,0,7);ctx.fill();
+  ctx.fillStyle='#2456a6';ctx.fillRect(-4,2,20,4); // wing
+  ctx.restore();
+  if(state.stalled&&!state.onGround){ctx.font='bold 30px sans-serif';ctx.fillStyle='#d00';ctx.fillText('⚠ 失速 STALL',W/2-95,60);}
+  // wind arrow
+  ctx.font='14px sans-serif';ctx.fillStyle='#123';
+  ctx.fillText(state.windX>0?'◀ 逆風 '+state.windX+' m/s':state.windX<0?'順風 '+(-state.windX)+' m/s ▶':'無風',12,H-14);
+}
+function hud(){
+  var f=computeForces(state);
+  $('hSpeed').textContent=Math.round(f.airspeed*1.944)+' kt ('+f.airspeed.toFixed(0)+' m/s)';
+  $('hAlt').textContent=Math.max(0,state.y-1).toFixed(0)+' m';
+  $('hVsi').textContent=(state.vy>=0?'+':'')+state.vy.toFixed(1)+' m/s';
+  $('hVsi').className=state.vy<-6?'bad':(state.vy<-3?'warn':'');
+  $('hPitch').textContent=Math.round(state.pitch*180/Math.PI)+'° / '+Math.round(f.aoa*180/Math.PI)+'°';
+  $('hPitch').className=f.stalled&&!state.onGround?'bad':'';
+  $('hThr').textContent=Math.round(state.throttle*100)+'%';
+  var rng=$('rngThr');if(document.activeElement!==rng)rng.value=Math.round(state.throttle*100);
+  $('hDist').textContent=Math.max(0,Math.round(RUNWAY_B[0]-state.x))+' m';
+  $('hPhase').textContent={ground:'地面',flying:'飛行中',landed:'已觸地',won:'🏆 完成',crashed:'💥 墜毀'}[state.phase]||state.phase;
+  $('hPhase').className=state.phase==='won'?'good':state.phase==='crashed'?'bad':'';
+  $('hScore').textContent=state.score;
+  $('msg').textContent=state.message;
+}
+var last=0;
+function loop(ts){
+  if(!running)return;
+  var dt=last?Math.min(0.05,(ts-last)/1000):0.016;last=ts;
+  if(!paused)step(dt,currentInput());
+  draw();hud();
+  if(typeof requestAnimationFrame==='function')requestAnimationFrame(loop);
+}
+document.addEventListener('keydown',function(e){
+  var k=e.key.toLowerCase();keys[k]=true;
+  if(['arrowup','arrowdown',' '].indexOf(k)>=0)e.preventDefault();
+  if(k==='r')doReset();
+});
+document.addEventListener('keyup',function(e){keys[e.key.toLowerCase()]=false;});
+Array.prototype.forEach.call(document.querySelectorAll('[data-k]'),function(b){
+  var k=b.getAttribute('data-k');
+  function on(e){e.preventDefault();virt[k]=true;b.classList.add('on');}
+  function off(){virt[k]=false;b.classList.remove('on');}
+  b.addEventListener('pointerdown',on);b.addEventListener('pointerup',off);
+  b.addEventListener('pointerleave',off);b.addEventListener('pointercancel',off);
+});
+function doReset(){reset({windX:parseFloat($('selWind').value)});paused=false;$('btnPause').textContent='⏸ 暫停';draw();hud();}
+$('btnRestart').addEventListener('click',doReset);
+$('btnPause').addEventListener('click',function(){paused=!paused;$('btnPause').textContent=paused?'▶ 繼續':'⏸ 暫停';});
+$('selWind').addEventListener('change',function(){state.windX=parseFloat($('selWind').value);});
+$('rngThr').addEventListener('input',function(){state.throttle=parseFloat($('rngThr').value)/100;});
+draw();hud();
+if(typeof requestAnimationFrame==='function')requestAnimationFrame(loop);
+window.__app={state:function(){return state;},reset:reset,step:step,computeForces:computeForces,
+  liftCoeff:liftCoeff,dragCoeff:dragCoeff,terrainHeight:terrainHeight,landingScore:landingScore,
+  crashReason:crashReason,onRunway:onRunway,STALL_ALPHA:STALL_ALPHA,RUNWAY_A:RUNWAY_A,RUNWAY_B:RUNWAY_B,
+  MASS:MASS,WING:WING,MAX_THRUST:MAX_THRUST,
+  setState:function(p){Object.assign(state,p);return state;},
+  stop:function(){running=false;}};
+})();
+</script>
+</body>
+</html>
